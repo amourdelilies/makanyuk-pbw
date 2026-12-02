@@ -1,6 +1,10 @@
-import React from 'react';
 import AppRouter from './routers/AppRouter';
+import { AppProvider } from './context/AppContext';
 
 export default function App() {
-  return <AppRouter />;
+  return (
+    <AppProvider>
+      <AppRouter />
+    </AppProvider>
+  );
 }

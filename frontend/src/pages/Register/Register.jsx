@@ -1,157 +1,243 @@
-import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { FaUser, FaEnvelope, FaLock, FaFacebookF, FaGoogle, FaLinkedinIn } from 'react-icons/fa';
+import { useState } from 'react';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
+import { FaArrowLeft, FaEnvelope, FaEye, FaEyeSlash, FaLock, FaUser } from 'react-icons/fa';
+import { useApp } from '../../context/AppContext';
 
 export default function Register() {
+  const { isLoggedIn, register } = useApp();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const [loading, setLoading] = useState(false);
 
   const navigate = useNavigate();
 
+  if (isLoggedIn) {
+    return <Navigate to="/dashboard" replace />;
+  }
+
   const handleRegisterSubmit = async (e) => {
     e.preventDefault();
     setErrorMessage('');
     setSuccessMessage('');
 
-    if (!name || !email || !password) {
-      setErrorMessage('Semua kolom formulir pendaftaran wajib diisi!');
+    const cleanName = name.trim();
+    const cleanEmail = email.trim();
+
+    if (!cleanName || !cleanEmail || !password || !confirmPassword) {
+      setErrorMessage('Seluruh kolom pendaftaran wajib diisi.');
+      return;
+    }
+
+    if (cleanName.length < 2) {
+      setErrorMessage('Nama lengkap minimal terdiri dari 2 karakter.');
+      return;
+    }
+
+    if (password.length < 8) {
+      setErrorMessage('Kata sandi minimal 8 karakter demi keamanan akun Anda.');
+      return;
+    }
+
+    if (password !== confirmPassword) {
+      setErrorMessage('Konfirmasi kata sandi belum cocok. Silakan periksa kembali.');
       return;
     }
 
     try {
       setLoading(true);
+      const result = await register({ name: cleanName, email: cleanEmail, password });
 
-      // 🛠️ Hubungkan ke rute register backend kelompokmu untuk disalin ke baris tabel MySQL
-      const response = await fetch('http://localhost:8000/api/auth/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, email, password }),
-      });
-
-      const result = await response.json();
-
-      if (response.ok && result.success) {
-        setSuccessMessage('Akun berhasil didaftarkan ke MySQL! Mengalihkan...');
-        
-        // Tunggu 1.5 detik untuk efek animasi sukses, lalu terbangkan ke halaman login
-        setTimeout(() => {
-          navigate('/login');
-        }, 1500);
+      if (result.requiresConfirmation) {
+        setSuccessMessage(
+          'Pendaftaran berhasil! Silakan cek kotak masuk email Anda untuk konfirmasi sebelum masuk.'
+        );
+      } else if (result.session) {
+        setSuccessMessage('Akun berhasil dibuat! Mengalihkan ke Dashboard...');
+        setTimeout(() => navigate('/dashboard', { replace: true }), 900);
       } else {
-        setErrorMessage(result.message || 'Gagal mendaftarkan akun baru.');
+        setSuccessMessage('Akun berhasil didaftarkan! Silakan masuk menggunakan akun baru Anda.');
+        setTimeout(() => navigate('/login'), 1200);
       }
     } catch (err) {
-      setErrorMessage('Gagal terhubung ke database. Pastikan server lokal kalian menyala!');
+      setErrorMessage(err.message || 'Gagal mendaftarkan akun baru. Silakan coba sesaat lagi.');
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="min-h-[calc(100vh-85px)] flex items-center justify-center bg-gray-50/60 p-4 sm:p-6 select-none font-sans animate-[fadeIn_0.4s_ease-out]">
-      <div className="w-full max-w-4xl bg-white rounded-3xl shadow-2xl border border-gray-100/80 overflow-hidden flex flex-col md:flex-row min-h-[580px]">
-        
-        {/* PANEL BANNER HIJAU GRADASI (Kiri) */}
-        <div className="w-full md:w-2/5 bg-gradient-to-br from-green-700 to-green-800 text-white p-8 sm:p-12 flex flex-col justify-center items-center text-center relative overflow-hidden">
-          <div className="absolute top-0 right-0 w-32 h-32 bg-white/5 rounded-full blur-xl pointer-events-none"></div>
-          <div className="absolute -bottom-10 -left-10 w-44 h-44 bg-white/10 rounded-3xl rotate-12 pointer-events-none"></div>
-          
-          <div className="space-y-6 relative z-10">
-            <span className="text-xs font-black tracking-widest text-green-200 uppercase bg-white/10 px-3 py-1 rounded-full backdrop-blur-xs">MakanYuk!</span>
-            <h2 className="text-3xl font-black tracking-tight leading-tight">Selamat Datang Kembali!</h2>
-            <p className="text-xs sm:text-sm text-green-100/90 font-medium max-w-xs mx-auto leading-relaxed">
-              Untuk tetap terhubung dengan kami, silakan masuk menggunakan informasi akun pribadimu.
+    <div className="min-h-screen flex flex-col items-center justify-center bg-gray-50/80 p-4 sm:p-6 font-sans animate-fade-in">
+      {/* Navigasi Kembali ke Beranda */}
+      <div className="w-full max-w-4xl mb-4 flex items-center justify-between">
+        <Link
+          to="/"
+          className="inline-flex items-center gap-2 text-xs sm:text-sm font-bold text-gray-600 hover:text-green-700 transition px-3 py-2 rounded-xl hover:bg-white"
+        >
+          <FaArrowLeft className="text-xs" />
+          <span>Kembali ke Beranda</span>
+        </Link>
+        <Link to="/" className="text-lg font-black text-green-700 tracking-tight">
+          MakanYuk!
+        </Link>
+      </div>
+
+      <div className="w-full max-w-4xl bg-white rounded-3xl shadow-2xl border border-gray-100 overflow-hidden flex flex-col md:flex-row min-h-[560px]">
+        {/* PANEL BANNER KIRI */}
+        <div className="w-full md:w-2/5 bg-gradient-to-br from-green-700 to-green-900 text-white p-8 sm:p-12 flex flex-col justify-center items-center text-center relative overflow-hidden">
+          <div className="space-y-5 relative z-10 max-w-xs">
+            <span className="inline-block text-xs font-black tracking-widest text-green-200 uppercase bg-white/10 px-3 py-1 rounded-full">
+              MakanYuk!
+            </span>
+            <h2 className="text-3xl font-black tracking-tight leading-tight">
+              Sudah Punya Akun?
+            </h2>
+            <p className="text-sm text-green-100 leading-relaxed">
+              Silakan masuk menggunakan akun pribadimu untuk melanjutkan petualangan memasak sehat setiap hari.
             </p>
-            <Link 
+            <Link
               to="/login"
-              className="mt-4 inline-block border-2 border-white/90 hover:bg-white hover:text-green-800 text-white font-bold text-xs sm:text-sm px-10 py-3 rounded-full tracking-wide uppercase shadow-sm hover:scale-105 active:scale-98 transition-all duration-300"
+              className="inline-block border-2 border-white hover:bg-white hover:text-green-800 text-white font-bold text-sm px-8 py-3 rounded-full transition duration-200"
             >
-              Masuk Di Sini
+              Masuk di Sini
             </Link>
           </div>
         </div>
 
-        {/* PANEL FORMULIR INPUT (Kanan) */}
+        {/* PANEL FORMULIR DAFTAR */}
         <div className="w-full md:w-3/5 p-8 sm:p-12 flex flex-col justify-center items-center bg-white">
-          <div className="w-full max-w-sm space-y-6 text-center">
-            <div>
-              <h2 className="text-3xl font-black text-green-700 tracking-tight">Buat Akun Baru</h2>
-              <p className="text-gray-400 text-xs mt-1">Mulai petualangan kuliner nusantaramu hari ini</p>
+          <div className="w-full max-w-sm space-y-5">
+            <div className="text-center">
+              <h1 className="text-3xl font-black text-green-700 tracking-tight">
+                Buat Akun Baru
+              </h1>
+              <p className="text-gray-500 text-xs sm:text-sm mt-1">
+                Gratis selamanya untuk menyimpan resep & jadwal menu harianmu.
+              </p>
             </div>
 
-            {/* Tombol Media Sosial */}
-            <div className="flex items-center justify-center gap-3">
-              <button className="w-10 h-10 border border-gray-100 hover:border-green-700 hover:text-green-700 text-gray-400 rounded-xl flex items-center justify-center text-sm transition-all duration-300 shadow-2xs bg-gray-50/50 hover:bg-white"><FaFacebookF /></button>
-              <button className="w-10 h-10 border border-gray-100 hover:border-green-700 hover:text-green-700 text-gray-400 rounded-xl flex items-center justify-center text-sm transition-all duration-300 shadow-2xs bg-gray-50/50 hover:bg-white"><FaGoogle /></button>
-              <button className="w-10 h-10 border border-gray-100 hover:border-green-700 hover:text-green-700 text-gray-400 rounded-xl flex items-center justify-center text-sm transition-all duration-300 shadow-2xs bg-gray-50/50 hover:bg-white"><FaLinkedinIn /></button>
-            </div>
+            {errorMessage && (
+              <div
+                role="alert"
+                className="bg-red-50 text-red-700 text-xs font-semibold px-4 py-3 rounded-xl border border-red-100"
+              >
+                {errorMessage}
+              </div>
+            )}
 
-            <div className="relative flex py-2 items-center">
-              <div className="flex-grow border-t border-gray-100"></div>
-              <span className="flex-shrink mx-4 text-gray-400 text-[10px] font-bold uppercase tracking-wider">atau gunakan email:</span>
-              <div className="flex-grow border-t border-gray-100"></div>
-            </div>
+            {successMessage && (
+              <div
+                role="status"
+                className="bg-green-50 text-green-800 text-xs font-semibold px-4 py-3 rounded-xl border border-green-200"
+              >
+                {successMessage}
+              </div>
+            )}
 
-            {/* STATUS NOTIFIKASI */}
-            {errorMessage && <div className="bg-red-50 text-red-600 text-xs font-bold px-4 py-3 rounded-xl border border-red-100 text-left">⚠️ {errorMessage}</div>}
-            {successMessage && <div className="bg-green-50 text-green-700 text-xs font-bold px-4 py-3 rounded-xl border border-green-100 text-left">🎉 {successMessage}</div>}
-
-            <form onSubmit={handleRegisterSubmit} className="space-y-4 text-left">
+            <form onSubmit={handleRegisterSubmit} className="space-y-3.5">
               <div className="space-y-1">
-                <label className="text-xs font-bold text-gray-500 ml-1">Nama Lengkap</label>
-                <div className="relative group">
-                  <span className="absolute inset-y-0 left-0 flex items-center pl-4 text-gray-400 group-focus-within:text-green-700 transition"><FaUser className="text-xs" /></span>
-                  <input 
-                    type="text" 
-                    value={name} 
-                    onChange={e => setName(e.target.value)} 
-                    placeholder="Masukkan nama lengkapmu" 
-                    className="w-full bg-gray-50/80 border border-gray-200/60 rounded-xl py-3 pl-11 pr-4 text-xs sm:text-sm font-semibold text-gray-700 outline-none focus:bg-white focus:border-green-700 focus:ring-4 focus:ring-green-700/5 transition duration-200 shadow-3xs" 
+                <label htmlFor="reg-name" className="block text-xs font-bold text-gray-600">
+                  Nama Lengkap
+                </label>
+                <div className="relative">
+                  <FaUser className="absolute left-4 top-3.5 text-gray-400 text-xs" />
+                  <input
+                    id="reg-name"
+                    type="text"
+                    autoComplete="name"
+                    required
+                    minLength={2}
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Contoh: Andini Putri"
+                    className="w-full bg-gray-50 border border-gray-200 rounded-xl py-3 pl-11 pr-4 text-sm text-gray-800 outline-none focus:bg-white focus:border-green-700 focus:ring-2 focus:ring-green-100 transition"
                   />
                 </div>
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-bold text-gray-500 ml-1">Alamat Email</label>
-                <div className="relative group">
-                  <span className="absolute inset-y-0 left-0 flex items-center pl-4 text-gray-400 group-focus-within:text-green-700 transition"><FaEnvelope className="text-xs" /></span>
-                  <input 
-                    type="email" 
-                    value={email} 
-                    onChange={e => setEmail(e.target.value)} 
-                    placeholder="contoh@email.com" 
-                    className="w-full bg-gray-50/80 border border-gray-200/60 rounded-xl py-3 pl-11 pr-4 text-xs sm:text-sm font-semibold text-gray-700 outline-none focus:bg-white focus:border-green-700 focus:ring-4 focus:ring-green-700/5 transition duration-200 shadow-3xs" 
+                <label htmlFor="reg-email" className="block text-xs font-bold text-gray-600">
+                  Alamat Email
+                </label>
+                <div className="relative">
+                  <FaEnvelope className="absolute left-4 top-3.5 text-gray-400 text-xs" />
+                  <input
+                    id="reg-email"
+                    type="email"
+                    autoComplete="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="contoh@email.com"
+                    className="w-full bg-gray-50 border border-gray-200 rounded-xl py-3 pl-11 pr-4 text-sm text-gray-800 outline-none focus:bg-white focus:border-green-700 focus:ring-2 focus:ring-green-100 transition"
                   />
                 </div>
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-bold text-gray-500 ml-1">Kata Sandi</label>
-                <div className="relative group">
-                  <span className="absolute inset-y-0 left-0 flex items-center pl-4 text-gray-400 group-focus-within:text-green-700 transition"><FaLock className="text-xs" /></span>
-                  <input 
-                    type="password" 
-                    value={password} 
-                    onChange={e => setPassword(e.target.value)} 
-                    placeholder="Minimal 8 karakter" 
-                    className="w-full bg-gray-50/80 border border-gray-200/60 rounded-xl py-3 pl-11 pr-4 text-xs sm:text-sm font-semibold text-gray-700 outline-none focus:bg-white focus:border-green-700 focus:ring-4 focus:ring-green-700/5 transition duration-200 shadow-3xs" 
+                <label htmlFor="reg-password" className="block text-xs font-bold text-gray-600">
+                  Kata Sandi
+                </label>
+                <div className="relative">
+                  <FaLock className="absolute left-4 top-3.5 text-gray-400 text-xs" />
+                  <input
+                    id="reg-password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    required
+                    minLength={8}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Minimal 8 karakter"
+                    className="w-full bg-gray-50 border border-gray-200 rounded-xl py-3 pl-11 pr-11 text-sm text-gray-800 outline-none focus:bg-white focus:border-green-700 focus:ring-2 focus:ring-green-100 transition"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
+                    className="absolute right-3.5 top-3 text-gray-400 hover:text-gray-600 p-1"
+                  >
+                    {showPassword ? <FaEyeSlash /> : <FaEye />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="reg-confirm" className="block text-xs font-bold text-gray-600">
+                  Konfirmasi Kata Sandi
+                </label>
+                <div className="relative">
+                  <FaLock className="absolute left-4 top-3.5 text-gray-400 text-xs" />
+                  <input
+                    id="reg-confirm"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    required
+                    minLength={8}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Ketik ulang kata sandi"
+                    className="w-full bg-gray-50 border border-gray-200 rounded-xl py-3 pl-11 pr-4 text-sm text-gray-800 outline-none focus:bg-white focus:border-green-700 focus:ring-2 focus:ring-green-100 transition"
                   />
                 </div>
               </div>
 
-              <div className="text-center pt-4">
-                <button type="submit" disabled={loading} className="w-full bg-green-700 hover:bg-green-800 text-white font-extrabold text-xs sm:text-sm py-3.5 rounded-xl tracking-wide uppercase shadow-lg shadow-green-700/20 hover:shadow-green-700/30 transition duration-300 hover:scale-[1.01] active:scale-[0.99] disabled:opacity-50">
-                  {loading ? 'Menyimpan ke MySQL...' : 'Daftar Sekarang'}
+              <div className="pt-2">
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full bg-green-700 hover:bg-green-800 text-white font-bold text-sm py-3.5 rounded-xl shadow-md shadow-green-700/20 transition disabled:opacity-60 cursor-pointer"
+                >
+                  {loading ? 'Memproses pendaftaran...' : 'Daftar Sekarang'}
                 </button>
               </div>
             </form>
           </div>
         </div>
-
       </div>
     </div>
   );

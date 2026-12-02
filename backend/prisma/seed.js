@@ -7,7 +7,7 @@ async function main() {
   console.log('Membaca file JSON dataset...');
   
   // Menyesuaikan dengan nama file JSON kamu
-  const jsonPath = path.join(__dirname, 'indonesian_recipes.json');
+  const jsonPath = path.join(__dirname, 'Indonesian_Food_Recipes.json');
   const rawData = JSON.parse(fs.readFileSync(jsonPath, 'utf-8'));
 
   console.log(`Menemukan ${rawData.length} data resep. Memulai proses input ke MySQL...`);

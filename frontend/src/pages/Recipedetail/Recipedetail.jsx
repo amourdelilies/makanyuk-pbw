@@ -1,288 +1,562 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  FaClock, FaFireAlt, FaRegBookmark, FaBookmark, FaFilter, 
-  FaStar, FaRegHeart, FaShareAlt, FaChevronLeft, FaCheckCircle 
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useLocation, useSearchParams } from 'react-router-dom';
+import {
+  FaBookmark,
+  FaCheckCircle,
+  FaChevronLeft,
+  FaClock,
+  FaFilter,
+  FaFireAlt,
+  FaRegBookmark,
+  FaRegHeart,
+  FaSearch,
+  FaShareAlt,
+  FaStar,
+  FaTimes,
 } from 'react-icons/fa';
+import Swal from 'sweetalert2';
+import {
+  estimateRecipeMetrics,
+  getIngredientCategory,
+  getRecipeDetail,
+  searchByIngredients,
+} from '../../services/recipeApi';
+import getRecipeImage, { FALLBACK_RECIPE_IMAGE } from '../../utils/getRecipeImage';
+import { useApp } from '../../context/AppContext';
+
+const INGREDIENT_CATEGORIES = [
+  { id: 0, name: 'Semua' },
+  { id: 1, name: 'Ayam' },
+  { id: 2, name: 'Ikan' },
+  { id: 3, name: 'Kambing' },
+  { id: 4, name: 'Sapi' },
+  { id: 5, name: 'Tahu' },
+  { id: 6, name: 'Telur' },
+  { id: 7, name: 'Tempe' },
+  { id: 8, name: 'Udang' },
+];
+
+const INITIAL_REVIEWS = [
+  {
+    name: 'Siska Maharani',
+    rating: 5,
+    time: '2 hari yang lalu',
+    comment:
+      'Takaran bumbunya pas dan langkah-langkahnya mudah diikuti bahkan untuk pemula. Keluarga di rumah suka banget!',
+  },
+  {
+    name: 'Budi Santoso',
+    rating: 4,
+    time: '5 hari yang lalu',
+    comment:
+      'Praktis untuk menu harian dari bahan yang ada di kulkas. Tips: tambahkan irisan cabai rawit kalau suka pedas.',
+  },
+];
+
+function cleanListToken(token) {
+  return String(token)
+    .replace(/\\n/g, ' ')
+    .replace(/\r?\n/g, ' ')
+    .trim()
+    .replace(/^\[+|\]+$/g, '')
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .replace(/^\d+[.)]\s*/, '')
+    .trim();
+}
+
+function parseListField(raw) {
+  if (!raw) return [];
+  if (Array.isArray(raw)) {
+    return raw.map(cleanListToken).filter(Boolean);
+  }
+  const str = String(raw).trim();
+  if (!str) return [];
+
+  // Tangani format Python list string dari dataset Kaggle: "['item 1', 'item 2']"
+  if (str.startsWith('[') && str.endsWith(']')) {
+    const inner = str.slice(1, -1);
+    const parts = inner.split(/',\s*'|",\s*"|',\s*"|",\s*'/);
+    if (parts.length > 1) {
+      return parts.map(cleanListToken).filter(Boolean);
+    }
+  }
+
+  if (str.includes('--')) {
+    return str.split('--').map(cleanListToken).filter(Boolean);
+  }
+
+  if (str.includes('\n')) {
+    return str.split('\n').map(cleanListToken).filter(Boolean);
+  }
+
+  return str.split(',').map(cleanListToken).filter(Boolean);
+}
 
 export default function Recipes() {
-  // ==================== STATE UTAMA ====================
-  const [view, setView] = useState('list'); // 'list' atau 'detail'
-  const [selectedRecipe, setSelectedRecipe] = useState(null);
-  const [recipes, setRecipes] = useState([]); // State tunggal untuk menyimpan data riil dari API
-  const [loading, setLoading] = useState(true);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [error, setError] = useState(null);
-  
-  // State untuk melacak ID Kategori aktif (0 = Semua)
+  const { user, bookmarks, isBookmarked, toggleBookmark, recordDetailView } = useApp();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
+
+  const queryKeyword = searchParams.get('cari') || '';
+  const queryRecipeId = searchParams.get('id') || '';
+  const queryTitleHint = searchParams.get('judul') || '';
+  const fetchedDetailIdRef = useRef(null);
+
   const [activeCategoryId, setActiveCategoryId] = useState(0);
-  const [bookmarkedIds, setBookmarkedIds] = useState([]);
+  const [searchInput, setSearchInput] = useState(queryKeyword);
+  const [recipes, setRecipes] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
 
-  // Data Kategori disesuaikan dengan skema ID database FastAPI-mu
-  const ingredientCategories = [ 
-    { id: 0, name: 'Semua' }, 
-    { id: 1, name: 'Ayam' }, 
-    { id: 2, name: 'Ikan' }, 
-    { id: 3, name: 'Kambing' }, 
-    { id: 4, name: 'Sapi' }, 
-    { id: 5, name: 'Tahu' },
-    { id: 6, name: 'Telur' },
-    { id: 7, name: 'Tempe' },
-    { id: 8, name: 'Udang' }, 
-  ];
+  const [selectedRecipe, setSelectedRecipe] = useState(null);
+  const [detailLoading, setDetailLoading] = useState(Boolean(queryRecipeId));
+  const [reviews, setReviews] = useState(INITIAL_REVIEWS);
 
-  const mockReviews = [
-    {
-      name: 'Siska Maharani',
-      rating: 4,
-      time: '2 hari yang lalu',
-      comment: 'Resep paling gampang buat sarapan mewah di akhir pekan, paprikanya bikin aromanya keluar banget! Anak-anak juga suka.',
-      avatar: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?q=80&w=150&auto=format&fit=crop'
+  // Fetch daftar resep berdasarkan pencarian atau kategori bahan
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadList = async () => {
+      try {
+        const resJson = queryKeyword
+          ? await searchByIngredients(queryKeyword, 18)
+          : await getIngredientCategory(activeCategoryId, 15);
+
+        if (cancelled) return;
+        const results = Array.isArray(resJson) ? resJson : resJson?.results || [];
+        setRecipes(results);
+        setError(null);
+      } catch (err) {
+        if (cancelled) return;
+        setError(err.message || 'Gagal memuat daftar resep. Periksa koneksi internet Anda.');
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+
+    loadList();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCategoryId, queryKeyword]);
+
+  const openDetailById = useCallback(
+    async (recipeId, fallbackCard = null) => {
+      setDetailLoading(true);
+      try {
+        const resJson = await getRecipeDetail(recipeId);
+        if (resJson?.status && resJson.status !== 'success') {
+          throw new Error(resJson.message || 'Detail tidak tersedia');
+        }
+        const rawData = resJson?.data || resJson?.results || resJson || {};
+        const detailData = Array.isArray(rawData) ? rawData[0] || {} : rawData;
+        const mergedTitle =
+          detailData.title ||
+          detailData.recipe_name ||
+          fallbackCard?.title ||
+          fallbackCard?.recipe_name ||
+          'Detail Resep';
+        const metrics = estimateRecipeMetrics({ ...fallbackCard, ...detailData });
+
+        const enriched = {
+          ...fallbackCard,
+          ...detailData,
+          id: detailData.id ?? detailData.recipe_id ?? recipeId,
+          title: mergedTitle,
+          ingredients: detailData.ingredients || fallbackCard?.ingredients || '',
+          steps: detailData.steps || fallbackCard?.steps || '',
+          image: getRecipeImage(mergedTitle, detailData.image || fallbackCard?.image),
+          estimated_time: metrics.time,
+          estimatedCalories: metrics.calories,
+          rating: metrics.rating,
+        };
+
+        setSelectedRecipe({ ...enriched, fromUrl: true });
+        recordDetailView(enriched.id || mergedTitle);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } catch {
+        let resolvedFallback = fallbackCard;
+        if (!resolvedFallback && queryTitleHint) {
+          try {
+            const byTitle = await searchByIngredients(queryTitleHint, 3);
+            resolvedFallback = byTitle?.results?.[0] || null;
+          } catch {
+            resolvedFallback = null;
+          }
+        }
+        if (resolvedFallback) {
+          const mergedTitle =
+            resolvedFallback.title || resolvedFallback.recipe_name || 'Detail Resep';
+          const metrics = estimateRecipeMetrics(resolvedFallback);
+          setSelectedRecipe({
+            ...resolvedFallback,
+            id: recipeId,
+            title: mergedTitle,
+            image: getRecipeImage(mergedTitle, resolvedFallback.image),
+            estimated_time: metrics.time,
+            estimatedCalories: metrics.calories,
+            rating: metrics.rating,
+            fromUrl: true,
+          });
+          recordDetailView(recipeId || mergedTitle);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        } else {
+          Swal.fire({
+            title: 'Resep Tidak Dapat Dimuat',
+            text: 'Detail resep sedang tidak tersedia saat ini. Silakan pilih resep lainnya.',
+            icon: 'warning',
+            confirmButtonColor: '#15803d',
+          });
+          setSearchParams((prev) => {
+            const next = new URLSearchParams(prev);
+            next.delete('id');
+            return next;
+          });
+        }
+      } finally {
+        setDetailLoading(false);
+      }
     },
-    {
-      name: 'Budi Santoso',
-      rating: 5,
-      time: '2 hari yang lalu',
-      comment: 'Teknik poaching telurnya bener-bener membantu. Kuning telurnya lumer sempurna. Saran: tambahin sedikit bubuk cabai kalau kamu pedas.',
-      avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?q=80&w=150&auto=format&fit=crop'
-    }
-  ];
+    [queryTitleHint, recordDetailView, setSearchParams]
+  );
 
-  // ==================== FETCH DATA RECOVERY LIST ====================
-  const fetchRecipesByCategory = async (categoryId = 0, limit = 12) => {
+  // Buka detail otomatis jika URL memiliki parameter ?id=
+  useEffect(() => {
+    if (!queryRecipeId) {
+      fetchedDetailIdRef.current = null;
+      return undefined;
+    }
+    if (String(fetchedDetailIdRef.current) === String(queryRecipeId)) {
+      return undefined;
+    }
+
+    const stateRecipe = location.state?.recipe;
+    const listMatch = recipes.find(
+      (r) => String(r.id ?? r.recipe_id) === String(queryRecipeId)
+    );
+    const bookmarkMatch = bookmarks.find((b) => String(b.id) === String(queryRecipeId));
+    const fallbackCandidate = stateRecipe || listMatch || bookmarkMatch || null;
+
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (cancelled) return;
+      fetchedDetailIdRef.current = String(queryRecipeId);
+      openDetailById(queryRecipeId, fallbackCandidate);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [queryRecipeId, location.state, recipes, bookmarks, openDetailById]);
+
+  const activeDetailRecipe =
+    selectedRecipe && (!selectedRecipe.fromUrl || Boolean(queryRecipeId))
+      ? selectedRecipe
+      : null;
+
+  const handleCategoryChange = (catId) => {
     setLoading(true);
     setError(null);
+    setActiveCategoryId(catId);
+    setSearchInput('');
+    setSearchParams({});
+  };
 
-    try {
-      let url = `https://makan-yuk.vercel.app/api/recipe/ingredients-category?limit=${limit}`;
-      
-      // Jika categoryId bukan 0 (Semua), tambahkan ke query param URL
-      if (categoryId !== 0) {
-        url += `&category_id=${categoryId}`;
-      }
+  const handleSearchSubmit = (e) => {
+    e.preventDefault();
+    const cleaned = searchInput.trim();
+    setLoading(true);
+    setError(null);
+    if (cleaned) {
+      setSearchParams({ cari: cleaned });
+    } else {
+      setSearchParams({});
+    }
+  };
 
-      console.log("Menghubungi API:", url);
-
-      const response = await fetch(url, {
-        method: 'GET',
-        headers: { 'Content-Type': 'application/json' }
+  const handleCardOpen = (recipe) => {
+    const recipeId = recipe.id ?? recipe.recipe_id;
+    const recipeTitle = recipe.title || recipe.recipe_name || '';
+    if (recipeId !== undefined && recipeId !== null) {
+      fetchedDetailIdRef.current = null;
+      const next = new URLSearchParams(searchParams);
+      next.set('id', String(recipeId));
+      if (recipeTitle) next.set('judul', recipeTitle);
+      setSearchParams(next, { state: { recipe } });
+    } else {
+      const title = recipe.title || recipe.recipe_name || 'Resep Pilihan';
+      const metrics = estimateRecipeMetrics(recipe);
+      setSelectedRecipe({
+        ...recipe,
+        id: title,
+        title,
+        image: getRecipeImage(title, recipe.image),
+        estimated_time: metrics.time,
+        estimatedCalories: metrics.calories,
+        rating: metrics.rating,
+        fromUrl: false,
       });
-
-      if (!response.ok) {
-        throw new Error(`Server merespon dengan status: ${response.status}`);
-      }
-
-      const resJson = await response.json();
-      console.log("Data Diterima:", resJson);
-
-      if (resJson.status === "success") {
-        setRecipes(resJson.results || []);
-      } else {
-        throw new Error(resJson.message || "Terjadi kesalahan pada internal server.");
-      }
-    } catch (err) {
-      console.error("Detail Error API:", err.message);
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Memicu fetch ulang otomatis setiap kali user mengubah tombol kategori
-  useEffect(() => {
-    fetchRecipesByCategory(activeCategoryId);
-  }, [activeCategoryId]);
-
-  const toggleBookmark = (id) => {
-    setBookmarkedIds(prev => prev.includes(id) ? prev.filter(bId => bId !== id) : [...prev, id]);
-  };
-
-  // ==================== LOGIKA PEMETAAN GAMBAR BACKUP ====================
-  const getStrictIndonesianImage = (title) => {
-    const cleanTitle = (title || '').toLowerCase().trim();
-    const salt = cleanTitle.length;
-
-    if (cleanTitle.includes('baso') || cleanTitle.includes('bakso')) {
-      return cleanTitle.includes('ayam')
-        ? ['https://images.unsplash.com/photo-1546964124-0cce460f38ef?q=80&w=500&auto=format&fit=crop', 'https://images.unsplash.com/photo-1675765954497-2bbbd78e0ab2?q=80&w=500&auto=format&fit=crop'][salt % 2]
-        : 'https://images.unsplash.com/photo-1651473117978-43e8ea476a6e?q=80&w=500&auto=format&fit=crop';
-    }
-    if (cleanTitle.includes('woku')) return 'https://images.unsplash.com/photo-1626132647523-66f5bf380027?q=80&w=500&auto=format&fit=crop';
-    if (cleanTitle.includes('bakar') && cleanTitle.includes('ayam')) {
-      return ['https://images.unsplash.com/photo-1544025162-d76694265947?q=80&w=500&auto=format&fit=crop', 'https://images.unsplash.com/photo-1594911776993-bdba2c1bb0a1?q=80&w=500&auto=format&fit=crop'][salt % 2];
-    }
-    if (cleanTitle.includes('goreng') && cleanTitle.includes('ayam')) {
-      return [
-        'https://images.unsplash.com/photo-1626082927389-6cd097cdc6ec?q=80&w=500&auto=format&fit=crop',
-        'https://images.istockphoto.com/id/2271066713/photo/fried-chicken-rice-lemak.jpg?s=612x612&w=0&k=20&c=L4lO6R1V8Lp2_X8N4x7Yp_Lp_P-3_P9Yp_Lp_P-3_P9Y=',
-        'https://images.unsplash.com/photo-1606755962773-d324e0a13086?q=80&w=500&auto=format&fit=crop',
-        'https://images.unsplash.com/photo-1569058242253-92a9c755a0ec?q=80&w=500&auto=format&fit=crop'
-      ][salt % 4];
-    }
-    if (cleanTitle.includes('ayam')) return 'https://images.unsplash.com/photo-1626082927389-6cd097cdc6ec?q=80&w=500&auto=format&fit=crop';
-    if (cleanTitle.includes('sup') || cleanTitle.includes('soup')) {
-      return ['https://images.unsplash.com/photo-1547592165-e1d17fed6005?q=80&w=500&auto=format&fit=crop', 'https://images.unsplash.com/photo-1607532941433-304659e8198a?q=80&w=500&auto=format&fit=crop'][salt % 2];
-    }
-    if (cleanTitle.includes('capcay') || cleanTitle.includes('oseng') || cleanTitle.includes('tumis')) {
-      if (cleanTitle.includes('capcay')) {
-        return 'https://images.istockphoto.com/id/2275725710/photo/chinese-indonesian-chicken-noodle-soup-with-mixed-vegetables-and-meatballs-in-white.jpg?s=612x612&w=0&k=20&c=L4lO6R1V8Lp2_X8N4x7Yp_Lp_P-3_P9Yp_Lp_P-3_P9Y=';
-      }
-      return 'https://images.unsplash.com/photo-1512621776951-a57141f2eefd?q=80&w=500&auto=format&fit=crop';
-    }
-    if (cleanTitle.includes('salad') || cleanTitle.includes('diet')) return 'https://images.unsplash.com/photo-1540420773420-3366772f4999?q=80&w=500&auto=format&fit=crop';
-    if (cleanTitle.includes('kambing') || cleanTitle.includes('sapi') || cleanTitle.includes('daging')) return 'https://images.unsplash.com/photo-1603048588665-791ca8aea617?q=80&w=500&auto=format&fit=crop';
-    if (cleanTitle.includes('ikan') || cleanTitle.includes('tongkol') || cleanTitle.includes('tuna') || cleanTitle.includes('puff') || cleanTitle.includes('seafood')) {
-      return 'https://images.unsplash.com/photo-1519708227418-c8fd9a32b7a2?q=80&w=500&auto=format&fit=crop';
-    }
-
-    const backupKulinerIndonesia = [
-      'https://images.unsplash.com/photo-1596797038530-2c107229654b?q=80&w=500&auto=format&fit=crop',
-      'https://images.unsplash.com/photo-1541832676-9b763b0239ab?q=80&w=500&auto=format&fit=crop',
-      'https://images.unsplash.com/photo-1588166524941-3bf61a9c41db?q=80&w=500&auto=format&fit=crop',
-      'https://images.imagejuicy.com/png/612x612/bakso.jpg',
-      'https://images.unsplash.com/photo-1534422298391-e4f8c172dddb?q=80&w=500&auto=format&fit=crop'
-    ];
-    return backupKulinerIndonesia[salt % 5];
-  };
-
-  // ==================== FETCH DETAIL RESEP ====================
-  const handleOpenDetail = async (recipe, currentImage, estimatedTime, estimatedCalories, generatedRating) => {
-    const recipeId = recipe.id || recipe.recipe_id;
-    setDetailLoading(true);
-    try {
-      const response = await fetch(`https://makan-yuk.vercel.app/api/recipe/detail/${recipeId}`);
-      if (!response.ok) throw new Error("Gagal mengambil detail masakan.");
-     
-      const resJson = await response.json();
-      if (resJson.status === "success") {
-        setSelectedRecipe({
-          ...resJson.data,
-          image: currentImage,
-          estimatedCalories: estimatedCalories,
-          rating: generatedRating
-        });
-        setView('detail');
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      } else {
-        alert("Error: " + resJson.message);
-      }
-    } catch (err) {
-      alert("Gagal terhubung ke API detail: " + err.message);
-    } finally {
-      setDetailLoading(false);
+      recordDetailView(title);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
 
   const handleBackToList = () => {
-    setView('list');
+    fetchedDetailIdRef.current = null;
     setSelectedRecipe(null);
+    const next = new URLSearchParams(searchParams);
+    next.delete('id');
+    next.delete('judul');
+    setSearchParams(next);
   };
 
-  // ==================== CONDITION: TRANSISI DETAIL LOADING ====================
+  const handleShareRecipe = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      Swal.fire({
+        title: 'Tautan Disalin!',
+        text: 'Link resep berhasil disalin ke papan klip untuk dibagikan.',
+        icon: 'success',
+        confirmButtonColor: '#15803d',
+        timer: 1600,
+      });
+    } catch {
+      Swal.fire({
+        title: 'Bagikan Resep',
+        text: window.location.href,
+        icon: 'info',
+        confirmButtonColor: '#15803d',
+      });
+    }
+  };
+
+  const handleAddReview = async () => {
+    const { value: comment } = await Swal.fire({
+      title: 'Tulis Ulasan Resep',
+      input: 'textarea',
+      inputPlaceholder: 'Ceritakan pengalamanmu memasak resep ini...',
+      showCancelButton: true,
+      confirmButtonText: 'Kirim Ulasan',
+      cancelButtonText: 'Batal',
+      confirmButtonColor: '#15803d',
+      inputValidator: (val) => {
+        if (!val || val.trim().length < 5) {
+          return 'Ulasan minimal terdiri dari 5 karakter.';
+        }
+        return null;
+      },
+    });
+
+    if (comment) {
+      setReviews((prev) => [
+        {
+          name: user?.name || 'Sobat MakanYuk',
+          rating: 5,
+          time: 'Baru saja',
+          comment: comment.trim(),
+        },
+        ...prev,
+      ]);
+      Swal.fire({
+        title: 'Terima Kasih!',
+        text: 'Ulasanmu telah ditambahkan.',
+        icon: 'success',
+        confirmButtonColor: '#15803d',
+        timer: 1400,
+      });
+    }
+  };
+
   if (detailLoading) {
     return (
-      <div className="text-center py-40 flex flex-col items-center justify-center min-h-[80vh]">
-        <div className="animate-spin rounded-full h-14 w-14 border-4 border-gray-100 border-t-green-700"></div>
-        <p className="text-gray-500 text-sm mt-5 font-semibold tracking-wide animate-pulse">Menyiapkan resep rahasia bumbu nusantara...</p>
+      <div className="text-center py-36 flex flex-col items-center justify-center min-h-[70vh]">
+        <div className="animate-spin rounded-full h-12 w-12 border-4 border-gray-100 border-t-green-700" />
+        <p className="text-gray-500 text-sm mt-4 font-semibold">
+          Menyiapkan takaran bumbu &amp; langkah memasak...
+        </p>
       </div>
     );
   }
 
-  // ==================== RENDER TAMPILAN UTAMA (LIST) ====================
-  if (view === 'list') {
-    const activeCategoryName = ingredientCategories.find(c => c.id === activeCategoryId)?.name || 'Semua';
+  // ==================== TAMPILAN LIST RESEP ====================
+  if (!activeDetailRecipe) {
+    const activeCategoryName =
+      INGREDIENT_CATEGORIES.find((c) => c.id === activeCategoryId)?.name || 'Semua';
 
     return (
-      <div className="space-y-8 min-h-[70vh] px-4 sm:px-6 py-6">
-        {/* Header Seksi */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-gray-100 pb-5">
+      <div className="space-y-8 min-h-[70vh] py-4 animate-fade-in">
+        {/* Header & Kotak Pencarian Cepat */}
+        <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4 border-b border-gray-100 pb-5">
           <div className="space-y-1">
-            <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-gray-900">Jelajahi Resep Masakan</h1>
-            <p className="text-xs sm:text-sm text-gray-400">Menampilkan resep masakan riil hasil database kuliner tim MakanYuk.</p>
+            <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-gray-900">
+              Jelajahi Resep Nusantara
+            </h1>
+            <p className="text-xs sm:text-sm text-gray-500">
+              Temukan panduan memasak lengkap berdasarkan bahan baku utama pilihanmu.
+            </p>
           </div>
-          <div className="flex items-center gap-2 bg-green-50 text-green-700 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold shadow-sm border border-green-100/50">
-            <FaFilter className="text-[10px]" />
-            <span>Kategori Bahan: {activeCategoryName} ({recipes.length} Resep)</span>
-          </div>
-        </div>
 
-        {/* Filter Buttons Kategori Terintegrasi ID */}
-        <div className="flex items-center gap-3 overflow-x-auto p-2 pb-4 -ml-2 scrollbar-none">
-          {ingredientCategories.map((cat) => (
+          <form onSubmit={handleSearchSubmit} className="flex items-center gap-2 w-full lg:w-96">
+            <div className="relative flex-1">
+              <FaSearch className="absolute left-3.5 top-3.5 text-gray-400 text-xs" />
+              <input
+                type="text"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                placeholder="Cari bahan / nama masakan..."
+                className="w-full bg-white border border-gray-200 rounded-xl py-2.5 pl-9 pr-8 text-xs sm:text-sm outline-none focus:border-green-700 transition"
+              />
+              {searchInput && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchInput('');
+                    if (queryKeyword) {
+                      setLoading(true);
+                      setSearchParams({});
+                    }
+                  }}
+                  aria-label="Hapus kata kunci"
+                  className="absolute right-2.5 top-3 text-gray-400 hover:text-gray-600 cursor-pointer"
+                >
+                  <FaTimes className="text-xs" />
+                </button>
+              )}
+            </div>
             <button
-              key={cat.id}
-              onClick={() => setActiveCategoryId(cat.id)}
-              className={`px-5 py-2 rounded-full text-xs sm:text-sm font-semibold transition-all duration-300 whitespace-nowrap ${
-                activeCategoryId === cat.id 
-                  ? 'bg-green-700 text-white shadow-lg shadow-green-700/30 scale-105' 
-                  : 'bg-white border border-gray-200 text-gray-600 hover:bg-gray-50'
-              }`}
+              type="submit"
+              className="bg-green-700 hover:bg-green-800 text-white text-xs sm:text-sm font-bold px-4 py-2.5 rounded-xl transition cursor-pointer shrink-0"
             >
-              {cat.name}
+              Cari
             </button>
-          ))}
+          </form>
         </div>
 
-        {/* Main Content Handler */}
+        {/* Info Pencarian atau Filter Kategori Bahan */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 overflow-x-auto pb-2 scrollbar-none">
+            {INGREDIENT_CATEGORIES.map((cat) => {
+              const isSelected = !queryKeyword && activeCategoryId === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => handleCategoryChange(cat.id)}
+                  className={`px-4 py-2 rounded-full text-xs sm:text-sm font-semibold transition whitespace-nowrap cursor-pointer ${
+                    isSelected
+                      ? 'bg-green-700 text-white shadow-md shadow-green-700/20'
+                      : 'bg-white border border-gray-200 text-gray-600 hover:bg-gray-50'
+                  }`}
+                >
+                  {cat.name}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-2 bg-green-50 text-green-800 px-3.5 py-1.5 rounded-xl text-xs font-bold border border-green-100">
+            <FaFilter className="text-[10px]" />
+            <span>
+              {queryKeyword
+                ? `Hasil "${queryKeyword}" (${recipes.length})`
+                : `Bahan: ${activeCategoryName} (${recipes.length})`}
+            </span>
+          </div>
+        </div>
+
+        {/* Konten Grid Resep */}
         {loading ? (
           <div className="text-center py-24 flex flex-col items-center justify-center">
-            <div className="animate-spin rounded-full h-12 w-12 border-4 border-gray-100 border-t-green-700"></div>
-            <p className="text-gray-400 text-xs sm:text-sm mt-4 font-medium tracking-wide animate-pulse">Memuat kuliner nusantara pilihan...</p>
+            <div className="animate-spin rounded-full h-11 w-11 border-4 border-gray-100 border-t-green-700" />
+            <p className="text-gray-400 text-xs sm:text-sm mt-4 font-medium">
+              Memuat hidangan pilihan...
+            </p>
           </div>
         ) : error ? (
-          <div className="text-center py-16 bg-red-50 rounded-2xl border border-red-100 text-red-600 text-sm max-w-xl mx-auto px-4 shadow-sm">
-            ⚠️ Gagal memuat data: {error}
+          <div className="text-center py-14 bg-red-50 rounded-2xl border border-red-100 text-red-700 text-sm max-w-xl mx-auto px-6 space-y-3">
+            <p className="font-semibold">{error}</p>
+            <button
+              type="button"
+              onClick={() => handleCategoryChange(activeCategoryId)}
+              className="bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-4 py-2 rounded-xl transition cursor-pointer"
+            >
+              Muat Ulang
+            </button>
           </div>
         ) : recipes.length > 0 ? (
-          <div className="grid grid-cols-1 gap-6 xs:grid-cols-2 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
             {recipes.map((recipe, index) => {
-              const recipeId = recipe.id || recipe.recipe_id || index;
-              const isSaved = bookmarkedIds.includes(recipeId);
-              const titleText = recipe.title || recipe.recipe_name || "Judul Tidak Tersedia";
-              const currentImage = getStrictIndonesianImage(titleText);
-            
-              const estimatedTime = recipe.estimated_time || (15 + (titleText.length * 3) % 45);
-              const estimatedCalories = 240 + (titleText.length * 7) % 310;
-              const generatedRating = (4.5 + (titleText.length * 0.05) % 0.5).toFixed(1);
+              const recipeId = recipe.id ?? recipe.recipe_id ?? index;
+              const titleText = recipe.title || recipe.recipe_name || 'Hidangan Nusantara';
+              const currentImage = getRecipeImage(titleText, recipe.image);
+              const metrics = estimateRecipeMetrics(recipe);
+              const saved = isBookmarked(recipe);
 
               return (
-                <div key={recipeId} className="group bg-white rounded-2xl border border-gray-100 shadow-sm hover:shadow-xl hover:-translate-y-1.5 transition-all duration-300 flex flex-col overflow-hidden relative">
-                  <div className="relative aspect-[16/10] overflow-hidden bg-gray-100">
+                <div
+                  key={recipeId}
+                  className="group bg-white rounded-2xl border border-gray-100 shadow-sm hover:shadow-xl hover:-translate-y-1 transition-all duration-300 flex flex-col overflow-hidden relative"
+                >
+                  <div
+                    onClick={() => handleCardOpen(recipe)}
+                    className="relative aspect-[16/10] overflow-hidden bg-gray-100 cursor-pointer"
+                  >
                     <img
                       src={currentImage}
                       alt={titleText}
-                      className="w-full h-full object-cover transition duration-700 ease-out group-hover:scale-105"
+                      loading="lazy"
                       onError={(e) => {
-                        e.target.onerror = null;
-                        e.target.src = 'https://images.unsplash.com/photo-1596797038530-2c107229654b?q=80&w=500&auto=format&fit=crop';
+                        e.currentTarget.onerror = null;
+                        e.currentTarget.src = FALLBACK_RECIPE_IMAGE;
                       }}
+                      className="w-full h-full object-cover transition duration-500 group-hover:scale-105"
                     />
-                    <span className="absolute top-3 left-3 bg-white/95 backdrop-blur-md text-green-800 text-[10px] font-extrabold px-3 py-1 rounded-full shadow-sm">
+                    <span className="absolute top-3 left-3 bg-white/95 backdrop-blur-md text-green-800 text-[10px] font-extrabold px-3 py-1 rounded-full shadow-xs">
                       {recipe.category || activeCategoryName}
                     </span>
                     <button
-                      onClick={(e) => { e.stopPropagation(); toggleBookmark(recipeId); }}
-                      className="absolute top-3 right-3 p-2 bg-white/95 backdrop-blur-md rounded-full shadow-sm hover:scale-110 active:scale-95 transition-all duration-200"
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleBookmark({ ...recipe, image: currentImage });
+                      }}
+                      aria-label={saved ? 'Hapus dari Daftar Saya' : 'Simpan ke Daftar Saya'}
+                      className="absolute top-3 right-3 p-2 bg-white/95 backdrop-blur-md rounded-full shadow-sm hover:scale-110 transition cursor-pointer"
                     >
-                      {isSaved ? <FaBookmark className="text-red-500 text-xs sm:text-sm" /> : <FaRegBookmark className="text-gray-400 text-xs sm:text-sm hover:text-red-500" />}
+                      {saved ? (
+                        <FaBookmark className="text-red-500 text-xs sm:text-sm" />
+                      ) : (
+                        <FaRegBookmark className="text-gray-500 text-xs sm:text-sm" />
+                      )}
                     </button>
                   </div>
-                  <div className="p-5 flex flex-col flex-grow justify-between space-y-4">
+
+                  <div className="p-5 flex flex-col grow justify-between space-y-4">
                     <div className="space-y-1">
                       <div className="flex items-center gap-1 text-amber-400 text-xs font-bold">
-                        <FaStar /> <span className="text-gray-700">{generatedRating}</span>
+                        <FaStar /> <span className="text-gray-700">{metrics.rating}</span>
                       </div>
-                      <h3 className="font-extrabold text-gray-800 text-base sm:text-lg group-hover:text-green-700 transition duration-200 line-clamp-2 min-h-[3.5rem] leading-snug">
+                      <h2
+                        onClick={() => handleCardOpen(recipe)}
+                        className="font-extrabold text-gray-800 text-base sm:text-lg group-hover:text-green-700 transition line-clamp-2 leading-snug cursor-pointer"
+                      >
                         {titleText}
-                      </h3>
+                      </h2>
                     </div>
+
                     <div className="space-y-3.5">
-                      <div className="flex items-center gap-5 text-[11px] sm:text-xs font-bold text-gray-500 border-t border-gray-50 pt-3">
-                        <span className="flex items-center gap-1.5"><FaClock className="text-gray-400 text-sm" /> {estimatedTime} mnt</span>
-                        <span className="flex items-center gap-1.5"><FaFireAlt className="text-gray-400 text-sm" /> {estimatedCalories} kkal</span>
+                      <div className="flex items-center gap-5 text-xs font-bold text-gray-500 border-t border-gray-50 pt-3">
+                        <span className="flex items-center gap-1.5">
+                          <FaClock className="text-green-600/70" /> {metrics.time} mnt
+                        </span>
+                        <span className="flex items-center gap-1.5">
+                          <FaFireAlt className="text-orange-400" /> {metrics.calories} kkal
+                        </span>
                       </div>
                       <button
-                        onClick={() => handleOpenDetail(recipe, currentImage, estimatedTime, estimatedCalories, generatedRating)}
-                        className="w-full bg-green-700 hover:bg-green-800 text-white text-xs sm:text-sm font-bold py-3 rounded-xl transition duration-300 shadow-md shadow-green-700/10 active:scale-[0.99]"
+                        type="button"
+                        onClick={() => handleCardOpen(recipe)}
+                        className="w-full bg-green-700 hover:bg-green-800 text-white text-xs sm:text-sm font-bold py-3 rounded-xl transition shadow-sm cursor-pointer"
                       >
                         Lihat Resep
                       </button>
@@ -293,166 +567,234 @@ export default function Recipes() {
             })}
           </div>
         ) : (
-          <div className="text-center py-16 bg-white rounded-2xl border border-dashed border-gray-200">
-            <p className="text-gray-400 text-sm">Tidak ada resep masakan di kategori ini.</p>
+          <div className="text-center py-16 bg-white rounded-2xl border border-dashed border-gray-200 space-y-3">
+            <p className="text-gray-600 font-semibold text-sm">
+              Tidak ada resep masakan yang ditemukan.
+            </p>
+            {queryKeyword && (
+              <button
+                type="button"
+                onClick={() => handleCategoryChange(0)}
+                className="text-green-700 text-xs font-bold hover:underline cursor-pointer"
+              >
+                Tampilkan Semua Resep
+              </button>
+            )}
           </div>
         )}
       </div>
     );
   }
 
-  // ==================== PROCESSING DATA DETAIL RESEP ====================
-  const titleText = selectedRecipe?.title || selectedRecipe?.recipe_name || 'Detail Resep';
-  const durationText = selectedRecipe?.estimated_time || selectedRecipe?.estimatedTime || 30;
-  const caloriesText = selectedRecipe?.estimatedCalories || 250;
-  const categoryText = selectedRecipe?.category || (activeCategoryId !== 0 ? ingredientCategories.find(c => c.id === activeCategoryId)?.name : 'Nusantara');
-  const ratingText = selectedRecipe?.rating || "4.8";
+  // ==================== TAMPILAN DETAIL RESEP ====================
+  const titleText = selectedRecipe.title || selectedRecipe.recipe_name || 'Detail Resep';
+  const durationText = selectedRecipe.estimated_time || 30;
+  const caloriesText = selectedRecipe.estimatedCalories || 320;
+  const categoryText = selectedRecipe.category || 'Nusantara';
+  const ratingText = selectedRecipe.rating || '4.8';
+  const saved = isBookmarked(selectedRecipe);
 
-  // Memecah string data real-time DB
-  const rawIngredients = selectedRecipe?.ingredients || "";
-  const ingredientList = typeof rawIngredients === 'string'
-    ? rawIngredients.split(',').map(item => item.trim()).filter(Boolean)
-    : Array.isArray(rawIngredients) ? rawIngredients : [];
+  const ingredientList = parseListField(selectedRecipe.ingredients);
+  const stepList = parseListField(selectedRecipe.steps);
 
-  const rawSteps = selectedRecipe?.steps || "";
-  const stepList = typeof rawSteps === 'string'
-    ? rawSteps.split(',').map(item => item.trim()).filter(Boolean)
-    : Array.isArray(rawSteps) ? rawSteps : [];
-
-  // ==================== RENDER TAMPILAN DETAIL RESEP ====================
   return (
-    <div className="min-h-screen bg-gray-50/50 pb-16 -mx-4 sm:-mx-8 px-4 sm:px-8 relative z-10 animate-[fadeInUp_0.4s_ease-out]">
-      <button
-        onClick={handleBackToList}
-        className="fixed top-24 left-6 z-50 flex items-center gap-2 bg-white/80 backdrop-blur-md shadow-md border border-gray-200/50 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold text-gray-700 hover:bg-white hover:text-green-700 hover:scale-105 active:scale-95 transition-all duration-300"
-      >
-        <FaChevronLeft className="text-xs" /> Kembali
-      </button>
+    <div className="pb-12 animate-fade-in space-y-8">
+      <div>
+        <button
+          type="button"
+          onClick={handleBackToList}
+          className="inline-flex items-center gap-2 bg-white shadow-sm border border-gray-200 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold text-gray-700 hover:text-green-700 hover:border-green-200 transition cursor-pointer"
+        >
+          <FaChevronLeft className="text-xs" />
+          <span>Kembali ke Daftar Resep</span>
+        </button>
+      </div>
 
-      <div className="relative w-full h-[50vh] sm:h-[60vh] bg-gray-950 overflow-hidden rounded-3xl shadow-lg group/hero">
+      <div className="relative w-full h-[38vh] sm:h-[52vh] bg-gray-950 overflow-hidden rounded-3xl shadow-lg">
         <img
-          src={selectedRecipe?.image}
+          src={selectedRecipe.image || FALLBACK_RECIPE_IMAGE}
           alt={titleText}
-          className="w-full h-full object-cover opacity-85 scale-100 group-hover/hero:scale-102 transition-transform duration-[2s] ease-out"
           onError={(e) => {
-            e.target.onerror = null;
-            e.target.src = 'https://images.unsplash.com/photo-1596797038530-2c107229654b?q=80&w=500&auto=format&fit=crop';
+            e.currentTarget.onerror = null;
+            e.currentTarget.src = FALLBACK_RECIPE_IMAGE;
           }}
+          className="w-full h-full object-cover opacity-85"
         />
-        <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/40 to-transparent"></div>
-        <div className="absolute bottom-0 left-0 right-0 max-w-5xl mx-auto px-6 pb-10 space-y-4 text-white">
-          <span className="bg-green-600 border border-green-500/30 text-white text-[10px] sm:text-xs font-black tracking-wider uppercase px-3 py-1.5 rounded-full shadow-md inline-block">
+        <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/40 to-transparent" />
+        <div className="absolute bottom-0 left-0 right-0 max-w-5xl mx-auto px-6 pb-8 sm:pb-10 space-y-3 text-white">
+          <span className="bg-green-600 text-white text-[10px] sm:text-xs font-black tracking-wider uppercase px-3 py-1 rounded-full inline-block">
             {categoryText}
           </span>
-          <h1 className="text-3xl sm:text-5xl font-black tracking-tight drop-shadow-lg leading-tight max-w-4xl">{titleText}</h1>
+          <h1 className="text-2xl sm:text-4xl md:text-5xl font-black tracking-tight drop-shadow-lg leading-tight max-w-4xl">
+            {titleText}
+          </h1>
         </div>
       </div>
 
-      <div className="max-w-5xl mx-auto mt-6 relative z-20 px-2 sm:px-0">
-        <div className="bg-white/95 backdrop-blur-xs rounded-2xl border border-gray-100 shadow-xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-6 hover:shadow-2xl transition duration-300">
-          <div className="flex items-center gap-8 text-xs sm:text-sm font-bold text-gray-600 divide-x divide-gray-100">
+      <div className="max-w-5xl mx-auto">
+        <div className="bg-white rounded-2xl border border-gray-100 shadow-lg p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-6">
+          <div className="flex items-center justify-around sm:justify-start gap-6 sm:gap-8 text-xs sm:text-sm font-bold text-gray-600 divide-x divide-gray-100">
             <div className="flex flex-col items-center gap-1">
-              <span className="text-gray-400 font-semibold text-[10px] sm:text-xs uppercase tracking-wide flex items-center gap-1"><FaClock className="text-green-600" /> Waktu</span>
-              <span className="text-gray-900 text-base sm:text-lg font-black">{durationText} <span className="text-xs text-gray-400 font-bold">mnt</span></span>
+              <span className="text-gray-400 font-semibold text-[10px] sm:text-xs uppercase flex items-center gap-1">
+                <FaClock className="text-green-600" /> Estimasi Waktu
+              </span>
+              <span className="text-gray-900 text-base sm:text-lg font-black">
+                {durationText} <span className="text-xs text-gray-400 font-bold">mnt</span>
+              </span>
             </div>
-            <div className="flex flex-col items-center gap-1 pl-8">
-              <span className="text-gray-400 font-semibold text-[10px] sm:text-xs uppercase tracking-wide flex items-center gap-1"><FaFireAlt className="text-orange-500" /> Energi</span>
-              <span className="text-gray-900 text-base sm:text-lg font-black">{caloriesText} <span className="text-xs text-gray-400 font-bold">kkal</span></span>
+            <div className="flex flex-col items-center gap-1 pl-6 sm:pl-8">
+              <span className="text-gray-400 font-semibold text-[10px] sm:text-xs uppercase flex items-center gap-1">
+                <FaFireAlt className="text-orange-500" /> Estimasi Energi
+              </span>
+              <span className="text-gray-900 text-base sm:text-lg font-black">
+                {caloriesText} <span className="text-xs text-gray-400 font-bold">kkal</span>
+              </span>
             </div>
-            <div className="flex flex-col items-center gap-1 pl-8">
-              <span className="text-gray-400 font-semibold text-[10px] sm:text-xs uppercase tracking-wide">Rating</span>
-              <span className="text-amber-600 bg-amber-50 border border-amber-100 px-3 py-0.5 rounded-full text-xs font-extrabold shadow-2xs flex items-center gap-1">⭐ {ratingText}</span>
+            <div className="flex flex-col items-center gap-1 pl-6 sm:pl-8">
+              <span className="text-gray-400 font-semibold text-[10px] sm:text-xs uppercase">
+                Rating
+              </span>
+              <span className="text-amber-600 bg-amber-50 border border-amber-100 px-3 py-0.5 rounded-full text-xs font-extrabold">
+                &#9733; {ratingText}
+              </span>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+
+          <div className="flex items-center gap-2.5">
             <button
-              onClick={() => toggleBookmark(selectedRecipe.id || 0)}
-              className="flex items-center justify-center gap-2 bg-green-700 hover:bg-green-800 text-white font-extrabold text-xs sm:text-sm px-6 py-3 rounded-xl transition duration-300 shadow-md shadow-green-700/20 active:scale-[0.98] flex-grow sm:flex-grow-0"
+              type="button"
+              onClick={() => toggleBookmark(selectedRecipe)}
+              className="flex items-center justify-center gap-2 bg-green-700 hover:bg-green-800 text-white font-extrabold text-xs sm:text-sm px-6 py-3 rounded-xl transition shadow-md grow sm:grow-0 cursor-pointer"
             >
-              {bookmarkedIds.includes(selectedRecipe.id) ? <FaBookmark /> : <FaRegHeart />}
-              <span>{bookmarkedIds.includes(selectedRecipe.id) ? 'Tersimpan' : 'Simpan Ke Daftar'}</span>
+              {saved ? <FaBookmark /> : <FaRegHeart />}
+              <span>{saved ? 'Tersimpan di Daftar Saya' : 'Simpan ke Daftar Saya'}</span>
             </button>
-            <button className="p-3 bg-gray-50 hover:bg-gray-100 border border-gray-100 rounded-xl text-gray-500 hover:text-gray-700 transition shadow-2xs">
-              <FaShareAlt className="text-xs sm:text-sm" />
+            <button
+              type="button"
+              onClick={handleShareRecipe}
+              title="Salin Tautan Resep"
+              aria-label="Salin tautan resep untuk dibagikan"
+              className="p-3.5 bg-gray-50 hover:bg-gray-100 border border-gray-200 rounded-xl text-gray-600 transition cursor-pointer"
+            >
+              <FaShareAlt className="text-sm" />
             </button>
           </div>
         </div>
       </div>
 
-      <div className="max-w-5xl mx-auto mt-8 grid grid-cols-1 lg:grid-cols-3 gap-8">
+      <div className="max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-3 gap-8">
+        {/* Bahan-bahan */}
         <div className="space-y-6">
-          <div className="bg-white border border-gray-100 rounded-2xl p-6 shadow-sm space-y-4 hover:shadow-md transition">
-            <h3 className="font-black text-gray-900 text-lg border-b border-gray-100 pb-3 flex items-center gap-2">
+          <div className="bg-white border border-gray-100 rounded-2xl p-6 shadow-sm space-y-4">
+            <h2 className="font-black text-gray-900 text-lg border-b border-gray-100 pb-3 flex items-center gap-2">
               <FaCheckCircle className="text-green-700 text-base" />
-              Bahan-bahan ({selectedRecipe?.total_ingredients || ingredientList.length})
-            </h3>
+              <span>Bahan-bahan ({ingredientList.length})</span>
+            </h2>
+            <p className="text-[11px] text-gray-400">
+              Centang bahan yang sudah kamu siapkan di meja dapur:
+            </p>
             <ul className="space-y-1">
-              {ingredientList.length > 0 ? ingredientList.map((ing, i) => (
-                <li key={i} className="group/item flex items-center gap-3.5 text-xs sm:text-sm text-gray-600 font-semibold leading-relaxed py-2 px-2.5 rounded-xl hover:bg-green-50/50 hover:text-green-900 transition duration-200">
-                  <input type="checkbox" className="rounded text-green-700 focus:ring-green-600 cursor-pointer h-4 w-4 border-gray-300 focus:ring-offset-0 transition" />
-                  <span className="flex-1">{ing}</span>
-                </li>
-              )) : (
-                <p className="text-gray-400 text-xs italic">Bahan tidak tertera.</p>
+              {ingredientList.length > 0 ? (
+                ingredientList.map((ing, i) => (
+                  <li key={i}>
+                    <label className="flex items-start gap-3 text-xs sm:text-sm text-gray-700 font-medium leading-relaxed py-2 px-2.5 rounded-xl hover:bg-green-50/50 cursor-pointer transition">
+                      <input
+                        type="checkbox"
+                        className="mt-1 rounded text-green-700 focus:ring-green-600 cursor-pointer h-4 w-4 border-gray-300 shrink-0"
+                      />
+                      <span className="flex-1">{ing}</span>
+                    </label>
+                  </li>
+                ))
+              ) : (
+                <p className="text-gray-400 text-xs italic">Rincian bahan tidak tersedia.</p>
               )}
             </ul>
           </div>
         </div>
 
+        {/* Langkah Memasak */}
         <div className="lg:col-span-2 space-y-5">
-          <div className="bg-white border border-gray-100 rounded-2xl p-6 shadow-sm space-y-4 hover:shadow-md transition">
+          <div className="bg-white border border-gray-100 rounded-2xl p-6 shadow-sm space-y-4">
             <div>
-              <h3 className="font-black text-gray-900 text-lg">Langkah Mengolah ({selectedRecipe?.total_steps || stepList.length} Tahapan)</h3>
-              <p className="text-gray-400 text-xs mt-0.5">Panduan memasak riil yang ditarik otomatis dari database MakanYuk.</p>
+              <h2 className="font-black text-gray-900 text-lg">
+                Langkah Memasak ({stepList.length} Tahap)
+              </h2>
+              <p className="text-gray-400 text-xs mt-0.5">
+                Ikuti tahapan berikut secara berurutan agar hasil masakan maksimal.
+              </p>
             </div>
             <div className="space-y-4 pt-1">
-              {stepList.length > 0 ? stepList.map((step, i) => (
-                <div key={i} className="group/card border border-gray-100 rounded-2xl p-5 relative overflow-hidden bg-white shadow-3xs hover:shadow-md hover:border-green-700/20 hover:scale-[1.01] transition-all duration-300">
-                  <div className="absolute left-0 top-0 bottom-0 w-1 bg-gray-200 group-hover/card:bg-green-700 transition duration-300"></div>
-                  <div className="flex items-center gap-3 mb-2">
-                    <span className="flex items-center justify-center bg-gray-100 text-gray-700 group-hover/card:bg-green-700 group-hover/card:text-white font-black h-7 w-7 rounded-full text-xs shadow-3xs transition duration-300">{i + 1}</span>
-                    <h4 className="font-black text-gray-800 text-xs sm:text-sm group-hover/card:text-green-800 transition">Tahapan Resep</h4>
+              {stepList.length > 0 ? (
+                stepList.map((step, i) => (
+                  <div
+                    key={i}
+                    className="border border-gray-100 rounded-2xl p-5 relative overflow-hidden bg-white hover:border-green-700/30 transition"
+                  >
+                    <div className="absolute left-0 top-0 bottom-0 w-1 bg-green-600/70" />
+                    <div className="flex items-center gap-3 mb-2">
+                      <span className="flex items-center justify-center bg-green-50 text-green-800 font-black h-7 w-7 rounded-full text-xs">
+                        {i + 1}
+                      </span>
+                      <h3 className="font-black text-gray-800 text-xs sm:text-sm">
+                        Tahap {i + 1}
+                      </h3>
+                    </div>
+                    <p className="text-xs sm:text-sm text-gray-600 font-medium leading-relaxed">
+                      {step}
+                    </p>
                   </div>
-                  <p className="text-xs sm:text-sm text-gray-600 font-medium leading-relaxed pl-0.5 group-hover/card:text-gray-700 transition">{step}</p>
-                </div>
-              )) : (
-                <p className="text-gray-400 text-xs italic">Langkah-langkah tidak tertera.</p>
+                ))
+              ) : (
+                <p className="text-gray-400 text-xs italic">Langkah pembuatan tidak tersedia.</p>
               )}
             </div>
           </div>
         </div>
       </div>
 
-      {/* Komunitas Reviews Box */}
-      <div className="max-w-5xl mx-auto mt-8">
-        <div className="bg-white border border-gray-100 rounded-2xl p-6 shadow-sm space-y-6 hover:shadow-md transition">
+      {/* Ulasan Komunitas */}
+      <div className="max-w-5xl mx-auto">
+        <div className="bg-white border border-gray-100 rounded-2xl p-6 shadow-sm space-y-6">
           <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-            <h3 className="font-black text-gray-900 text-lg">Ulasan Komunitas</h3>
-            <button className="text-green-700 text-xs sm:text-sm font-bold hover:text-green-800 hover:underline transition">Bagikan ulasanmu</button>
+            <h2 className="font-black text-gray-900 text-lg">Ulasan Komunitas</h2>
+            <button
+              type="button"
+              onClick={handleAddReview}
+              className="text-green-700 text-xs sm:text-sm font-bold hover:text-green-800 hover:underline transition cursor-pointer"
+            >
+              + Bagikan Ulasanmu
+            </button>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-            {mockReviews.map((rev, i) => (
-              <div key={i} className="bg-gray-50/50 border border-gray-100/70 p-4 rounded-2xl flex gap-4 shadow-3xs hover:bg-white hover:shadow-md transition-all duration-300">
-                <img src={rev.avatar} alt={rev.name} className="h-10 w-10 rounded-full object-cover border border-white" />
-                <div className="space-y-1.5 flex-grow">
+            {reviews.map((rev, i) => (
+              <div
+                key={i}
+                className="bg-gray-50/70 border border-gray-100 p-4 rounded-2xl flex gap-4"
+              >
+                <div className="h-10 w-10 rounded-full bg-green-700 text-white font-black text-xs flex items-center justify-center shrink-0">
+                  {rev.name.slice(0, 2).toUpperCase()}
+                </div>
+                <div className="space-y-1.5 grow">
                   <div className="flex items-center justify-between gap-2">
-                    <h5 className="font-bold text-gray-800 text-xs sm:text-sm">{rev.name}</h5>
-                    <span className="text-[9px] sm:text-[10px] font-bold text-gray-400">{rev.time}</span>
+                    <h4 className="font-bold text-gray-800 text-xs sm:text-sm">{rev.name}</h4>
+                    <span className="text-[10px] font-semibold text-gray-400">{rev.time}</span>
                   </div>
                   <div className="flex gap-0.5 text-amber-400 text-[10px]">
                     {[...Array(5)].map((_, idx) => (
-                      <FaStar key={idx} className={idx < rev.rating ? 'text-amber-400' : 'text-gray-200'} />
+                      <FaStar
+                        key={idx}
+                        className={idx < rev.rating ? 'text-amber-400' : 'text-gray-200'}
+                      />
                     ))}
                   </div>
-                  <p className="text-xs text-gray-500 font-medium leading-relaxed italic mt-1 bg-white/40 p-2 rounded-xl border border-gray-50">"{rev.comment}"</p>
+                  <p className="text-xs text-gray-600 leading-relaxed">&ldquo;{rev.comment}&rdquo;</p>
                 </div>
               </div>
             ))}
           </div>
         </div>
       </div>
-      <style>{`@keyframes fadeInUp { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: translateY(0); } }`}</style>
     </div>
   );
 }
-
